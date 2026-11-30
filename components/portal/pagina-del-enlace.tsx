@@ -316,11 +316,30 @@ export async function PaginaDelEnlace({
    * `null` para el paciente que reconoció el bot: sus datos salen de la ficha
    * de la clínica y no se editan desde el portal.
    */
+  /**
+   * ── El enlace a corregir se lleva lo ya elegido (30/11/2026) ────────────
+   *
+   * Reportado por Nicolás: "queda bucleado luego de cambiar la obra social".
+   * Y era cierto, por un motivo que el arreglo del 27/11 no alcanzaba a tapar.
+   *
+   * `urlCon(campos)` arma la URL con EXACTAMENTE los campos que se le pasan.
+   * Con `urlCon({ paso: "corregir_cobertura" })`, el enlace que sale del repaso
+   * final es `?paso=corregir_cobertura` a secas: la sede, el tipo de búsqueda y
+   * la especialidad se pierden ANTES de llegar a la pantalla de corrección.
+   *
+   * Después, al guardar, el formulario conserva la query que encuentra —eso se
+   * arregló el 27/11— pero ya no queda nada que conservar. El paciente corrige
+   * su obra social y aparece en "¿A qué sede querés ir?". Si vuelve a recorrer
+   * todo y vuelve a corregir, otra vez. Eso es el bucle.
+   *
+   * O sea que el arreglo de aquel día era correcto y estaba incompleto: miraba
+   * el camino de vuelta y el dato se perdía en el de ida.
+   */
   const corregirDatosEn =
     contexto.identidad?.tieneFicha === false
-      ? urlCon({ paso: "registrar" })
+      ? urlCon({ ...elegido, paso: "registrar" })
       : identidad.dni
-        ? urlCon({ paso: "corregir_cobertura" })
+        ? urlCon({ ...elegido, paso: "corregir_cobertura" })
         : null
 
   /**
@@ -596,14 +615,18 @@ export async function PaginaDelEnlace({
             "atrás" del teléfono funciona y el clic sirve aunque el JavaScript
             no haya cargado. Las clases son las de `BotonPrimario` —no se
             importa el botón porque ése lleva `onClick`, no `href`—. */}
+        {/* `...elegido` y no sólo el marcador: un enlace emitido por el bot
+            puede traer la sede o el profesional puestos, y armar la URL desde
+            cero los tiraría. Es el mismo descuido que causó el bucle de la
+            corrección. */}
         <EnlaceDePaso
-          href={urlCon({ verificado: "1" })}
+          href={urlCon({ ...elegido, verificado: "1" })}
           className="flex h-auto w-full items-center justify-center rounded-md bg-primary py-4 text-[17px] font-medium text-primary-foreground sm:mx-auto sm:max-w-sm sm:py-3.5 sm:text-base"
         >
           Sí, continuar
         </EnlaceDePaso>
         <EnlaceDePaso
-          href={urlCon({ paso: "corregir_cobertura" })}
+          href={urlCon({ ...elegido, paso: "corregir_cobertura" })}
           className="mx-auto inline-flex items-center gap-2 text-[15px] text-muted-foreground underline"
         >
           Corregir mi obra social
@@ -623,7 +646,7 @@ export async function PaginaDelEnlace({
   if (paso === "corregir_cobertura") {
     return marco(
       <>
-        {volverArriba(urlCon({}))}
+        {volverArriba(urlCon({ ...elegido }))}
         <EncabezadoDelPaso formato={formato} paso="corregir_cobertura" paraFamiliar={paraFamiliar} />
         <CorregirCobertura
           ruta={ruta}
