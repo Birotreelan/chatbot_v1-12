@@ -6,6 +6,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { User, Phone, Mail, CreditCard, Calendar, Clock, MapPin, UserPlus, AlertCircle, ExternalLink } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useSession } from "./session-provider"
+import { formatearFechaCorta } from "@/lib/utils/date-utils"
 
 interface PatientData {
   // Campos comunes que puede retornar la API
@@ -164,19 +165,13 @@ export function PatientInfoPanel({ sessionId }: PatientInfoPanelProps) {
   }
 
   // Formatear fecha de turno
+  //
+  // `formatearFechaCorta` y no `new Date(fecha)` (30/11/2026): una fecha sin
+  // hora se interpreta como medianoche UTC, que en Argentina es el día
+  // anterior a las 21:00. Un turno del 4/12 figuraba como 3/12. Ver
+  // lib/utils/date-utils.ts.
   const formatAppointmentDate = (appointment: Appointment) => {
-    if (appointment.fecha) {
-      try {
-        const date = new Date(appointment.fecha)
-        return date.toLocaleDateString("es-AR", {
-          day: "numeric",
-          month: "short",
-        })
-      } catch {
-        return appointment.fecha
-      }
-    }
-    return "N/D"
+    return appointment.fecha ? formatearFechaCorta(appointment.fecha) : "N/D"
   }
 
   if (loading) {

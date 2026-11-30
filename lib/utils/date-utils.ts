@@ -123,19 +123,64 @@ export function getTurnoTemporalStatus(fecha: string, hora?: string): TurnoTempo
  * @param dateString - Fecha en formato ISO (YYYY-MM-DD) o cualquier formato parseable
  * @returns String con formato: "día_de_semana DD de mes de YYYY" (ej: "viernes 7 de noviembre de 2025")
  */
+/**
+ * Una fecha de turno, interpretada como el día que dice (30/11/2026).
+ *
+ * ── El error que evita ────────────────────────────────────────────────────
+ *
+ * `new Date("2026-12-04")` NO es el 4 de diciembre a la medianoche de acá: el
+ * estándar manda interpretar una fecha sin hora como medianoche UTC. En
+ * Argentina —UTC−3— eso es el 3 de diciembre a las 21:00, así que cualquier
+ * cosa que la imprima muestra el día ANTERIOR.
+ *
+ * Es el bug que reportó Nicolás en el panel de atención el 30/11: un turno del
+ * 4/12 figuraba como 3/12.
+ *
+ * ── Por qué al mediodía ───────────────────────────────────────────────────
+ *
+ * Se arma con el constructor de año/mes/día, que sí usa la zona local, y se
+ * fija a las 12:00. La hora del medio es la que aguanta cualquier
+ * desplazamiento razonable —husos de ±12, cambios de horario de verano— sin
+ * cruzar a otro día. A las 00:00 alcanzaría una hora de corrimiento para
+ * volver al problema.
+ *
+ * ── Y por qué una función y no la línea repetida ──────────────────────────
+ *
+ * Porque la línea YA estaba repetida en seis lugares —`T12:00:00` en los
+ * templates de reagendamiento, en los del NLU, en direct-response-templates— y
+ * faltaba justamente en los tres paneles. Un truco copiado es un truco que
+ * alguien no copia.
+ */
+export function parsearFechaDeTurno(dateString: string): Date | null {
+  if (!dateString) return null
+
+  const soloFecha = /^\d{4}-\d{2}-\d{2}$/.test(dateString)
+  const date = soloFecha
+    ? (() => {
+        const [year, month, day] = dateString.split("-").map(Number)
+        return new Date(year, month - 1, day, 12, 0, 0)
+      })()
+    : new Date(dateString)
+
+  return isNaN(date.getTime()) ? null : date
+}
+
+/**
+ * La fecha corta que muestran los paneles de atención: "4 dic".
+ *
+ * Devuelve el texto original si no se puede interpretar: en una ficha de
+ * paciente, un dato crudo es más útil que un "Fecha inválida" que esconde lo
+ * que la clínica tiene cargado.
+ */
+export function formatearFechaCorta(dateString: string): string {
+  const date = parsearFechaDeTurno(dateString)
+  if (!date) return dateString
+  return date.toLocaleDateString("es-AR", { day: "numeric", month: "short" })
+}
+
 export function formatDateWithDayOfWeek(dateString: string): string {
   try {
-    let date: Date
-
-    if (/^\d{4}-\d{2}-\d{2}$/.test(dateString)) {
-      // ISO date format (YYYY-MM-DD)
-      // Parse as local date to avoid timezone issues
-      const [year, month, day] = dateString.split("-").map(Number)
-      date = new Date(year, month - 1, day, 12, 0, 0) // Set to noon to avoid timezone issues
-    } else {
-      // Other formats
-      date = new Date(dateString)
-    }
+    const date = parsearFechaDeTurno(dateString) ?? new Date(NaN)
 
     if (isNaN(date.getTime())) {
       console.error("[DATE-UTILS] Invalid date string:", dateString)
