@@ -424,8 +424,36 @@ export async function PaginaDelEnlace({
    * corregir un dato suyo, es decir que es otra persona— y mezclar las dos en
    * un botón fue parte de lo que lo hacía confuso.
    */
+  /**
+   * La cobertura que conocemos, o la ausencia dicha en voz alta (1/12/2026).
+   *
+   * Antes, sin nombre la fila no aparecía, con este razonamiento: "con el id
+   * solo no se puede escribir nada, y eso es mejor que mostrar un número".
+   * Mostrar el número sigue siendo malo; lo que estaba mal era la conclusión.
+   *
+   * Una fila ausente no se lee como "falta este dato": se lee como que el tema
+   * no existe. El paciente confirma un turno sin notar que va sin cobertura, y
+   * se entera en el mostrador. Pedido de Nicolás: que la obra social se muestre
+   * SIEMPRE y que se pueda corregir.
+   *
+   * Así que cuando no la tenemos, la fila lo dice. Es la misma idea que el
+   * resto del portal ya aplica en otros lados: "no sé" tiene que verse distinto
+   * de "no corresponde", nunca igual que el silencio.
+   */
+  const obraSocialConocida = identidad.obraSocialNombre || contexto.obraSocialNombre || undefined
+
+  /**
+   * "Corregir" supone que hay algo escrito. Cuando no figura ninguna cobertura,
+   * el enlace invita a ponerla en vez de a arreglarla (1/12/2026): el paciente
+   * que lee "No figura" y debajo "Corregir mi obra social" tiene que deducir
+   * que ese enlace también sirve para cargarla.
+   */
   const textoDeCorregir =
-    contexto.identidad?.tieneFicha === false ? "Corregir mis datos" : "Corregir mi obra social"
+    contexto.identidad?.tieneFicha === false
+      ? "Corregir mis datos"
+      : obraSocialConocida
+        ? "Corregir mi obra social"
+        : "Indicar mi obra social"
 
   // Los mismos datos que muestra el bot antes de confirmar.
   //
@@ -439,10 +467,7 @@ export async function PaginaDelEnlace({
     nombre: identidad.nombre || contexto.pacienteNombres || contexto.pacienteNombre || undefined,
     apellido: identidad.apellido || contexto.pacienteApellido,
     dni: identidad.dni,
-    // Lo que averiguó el portal manda sobre lo que trajo el token, que puede
-    // ser de hace horas. Con el id solo no se puede escribir nada, así que si
-    // no hay nombre la fila no aparece —que es mejor que mostrar un número—.
-    obraSocial: identidad.obraSocialNombre || contexto.obraSocialNombre,
+    obraSocial: obraSocialConocida || "No figura",
   }
 
   const clienteId = contexto.clienteId || ""
@@ -681,11 +706,13 @@ export async function PaginaDelEnlace({
         >
           Sí, continuar
         </EnlaceDePaso>
+        {/* El mismo texto que el del repaso final: son el mismo enlace en dos
+            momentos, y decirlo distinto haría dudar de si hacen lo mismo. */}
         <EnlaceDePaso
           href={urlCon({ ...elegido, paso: "corregir_cobertura" })}
           className="mx-auto inline-flex items-center gap-2 text-[15px] text-muted-foreground underline"
         >
-          Corregir mi obra social
+          {textoDeCorregir}
         </EnlaceDePaso>
       </>,
     )
