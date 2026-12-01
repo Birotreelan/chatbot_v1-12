@@ -51,7 +51,8 @@
 
 import { cookies } from "next/headers"
 import { randomBytes } from "crypto"
-import { leerEnlace } from "@/lib/portal/token"
+import { leerEnlace, guardarIdentidad } from "@/lib/portal/token"
+import { resolverPorDNI } from "@/lib/portal/identidad"
 import {
   decidirPaso,
   ofreceVerTodos,
@@ -185,6 +186,61 @@ export async function PaginaDelEnlace({
 
   if (dispositivoDistinto) {
     console.warn(`[PORTAL] ${contexto.phone} abrió su enlace desde otro dispositivo`)
+  }
+
+  /**
+   * ── La ficha, para el paciente que ya venía identificado (1/12/2026) ────
+   *
+   * Reportado por Nicolás: pidiendo turno como paciente existente, el repaso
+   * final no muestra la obra social.
+   *
+   * El portal consulta la ficha en UN solo lugar: cuando el paciente escribe
+   * su DNI (`resolverPorDNI`, acción `dni`). Si el enlace ya trae el documento
+   * —porque el bot reconoció al paciente, o porque el enlace se generó desde el
+   * panel con un DNI— ese paso no ocurre nunca, y el portal se queda con lo
+   * poco que viajó en el token.
+   *
+   * Lo que viaja no alcanza. El generador del panel manda el ID de la obra
+   * social pero no su nombre; los enlaces del bot mandan lo que la conversación
+   * supiera. Por eso la fila desaparece: no hay nombre que escribir.
+   *
+   * ── Y no es sólo la fila ──────────────────────────────────────────────
+   *
+   * `/api/portal/gestionar` reserva con `deudorId = identidad.obraSocialId ||
+   * contexto.obraSocialId`. Cuando el token tampoco trae el id —el caso del
+   * enlace emitido en una conversación que no habló de cobertura— el turno se
+   * reserva SIN obra social. Esa ruta ya tiene un `console.warn` para avisarlo,
+   * que es la prueba de que el agujero se conocía por sus consecuencias y no
+   * por su causa.
+   *
+   * Se consulta una vez y se guarda en el token: a partir de ahí el resto del
+   * flujo —el repaso, la verificación de datos, la corrección y la reserva—
+   * lee lo mismo que si el paciente hubiera escrito su documento.
+   */
+  if (!contexto.identidad?.dni && contexto.pacienteDNI && contexto.clienteId) {
+    try {
+      const deLaFicha = await resolverPorDNI(contexto.clienteId, contexto.pacienteDNI)
+      if (deLaFicha?.tieneFicha) {
+        await guardarIdentidad(token, deLaFicha)
+        contexto.identidad = { ...(contexto.identidad || {}), ...deLaFicha }
+        console.log(
+          `[PORTAL] Ficha resuelta desde el DNI del enlace para ${contexto.phone}: ` +
+            `obra social "${deLaFicha.obraSocialNombre || "(sin nombre)"}"`,
+        )
+      } else {
+        // No tiene ficha con ese documento. No se lo manda al alta desde acá:
+        // el enlace lo emitió alguien que creía que sí la tenía, y la decisión
+        // de registrarlo es del flujo, no de esta lectura.
+        console.warn(
+          `[PORTAL] El DNI del enlace de ${contexto.phone} no resolvió una ficha; ` +
+            `se sigue con lo que trajo el token`,
+        )
+      }
+    } catch (error) {
+      // Una consulta que falla no puede dejar al paciente sin portal: sigue
+      // con lo que haya, que es exactamente el comportamiento de antes.
+      console.error("[PORTAL] No se pudo resolver la ficha desde el DNI del enlace:", error)
+    }
   }
 
   const permisos = {
