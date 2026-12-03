@@ -85,8 +85,6 @@ export interface ExecutorDeps {
   configId: string
   clienteId: string
   escalationPhone?: string
-  /** Nombre visible de la clínica, para el saludo de la primera respuesta. */
-  clinicName?: string
 }
 
 // ============================================================================
@@ -130,14 +128,17 @@ function primerNombre(nombreCompleto?: string): string {
   return primero.charAt(0).toUpperCase() + primero.slice(1).toLowerCase()
 }
 
-function construirSaludo(ctx: DispatcherContext, clinicName?: string): string {
+function construirSaludo(ctx: DispatcherContext): string {
   const nombre = ctx.patient.identified ? primerNombre(ctx.patient.name) : ''
   // La identidad viene de presentacion-inicial y no está escrita acá
   // (24/11/2026): decía "la asistente virtual" donde el resto del sistema dice
   // "tu asistente virtual de inteligencia artificial". Ver la nota de
   // `identidadDeIris`: la diferencia también se le escapaba a la guarda que
   // evita presentarse dos veces.
-  const identidad = identidadDeIris(clinicName)
+  //
+  // No recibe el nombre de la clínica (3/12/2026): la frase dejó de llevarlo
+  // —ver la misma nota— porque el saludo que va delante ya la nombra.
+  const identidad = identidadDeIris()
   return nombre ? `*¡Hola, ${nombre}!* ${identidad}` : `*¡Hola!* ${identidad}`
 }
 
@@ -155,7 +156,7 @@ function construirSaludo(ctx: DispatcherContext, clinicName?: string): string {
 export function conSaludoSiCorresponde(mensaje: string, ctx: DispatcherContext, deps: ExecutorDeps): string {
   if (!esPrimeraRespuestaDeLaConversacion(ctx)) return mensaje
   if (YA_SALUDA_RE.test(mensaje)) return mensaje
-  return `${construirSaludo(ctx, deps.clinicName)}\n\n${mensaje}`
+  return `${construirSaludo(ctx)}\n\n${mensaje}`
 }
 
 // ============================================================================

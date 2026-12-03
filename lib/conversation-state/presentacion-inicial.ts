@@ -28,7 +28,6 @@
 
 import { getRedisClient } from "../redis"
 import { getPatientSnapshot } from "../conversations"
-import { getWhatsAppConfigById } from "../db"
 import { getAppointmentContext } from "../appointment-flow-state"
 
 const PRESENTACION_PREFIX = "presentacion_enviada:"
@@ -135,18 +134,35 @@ export function nombreParaSaludar(opciones: {
  * presentarse dos veces, así que una presentación escrita en otra parte con
  * otras palabras se duplica o se come la de acá. Las dos fallas son
  * invisibles hasta que un paciente las ve.
+ *
+ * ── Sin el nombre de la clínica (3/12/2026) ───────────────────────────────
+ *
+ * La frase terminaba en " de {clínica}", y el saludo que va delante ya la
+ * nombra. Con un nombre largo el resultado era este, visto en producción:
+ *
+ *   ¡Bienvenido al Consultorio de Oftalmología de los Doctores Javier León y
+ *   Martina Chau! Soy Iris, tu asistente virtual de inteligencia artificial de
+ *   Consultorio de Oftalmología de los Doctores Javier León y Martina Chau.
+ *
+ * El nombre dos veces en dos renglones. Y no era una excepción de ese cliente:
+ * los siete saludos de patient-templates.ts ya escribían la frase SIN la
+ * clínica —"Soy Iris, tu asistente virtual de inteligencia artificial. Por
+ * este canal podrás…"—, así que el único lugar que la agregaba era este, y lo
+ * hacía justo en los dos caminos que no pasan por esos templates. La misma
+ * frase sonaba distinta según qué rama contestara.
+ *
+ * Por eso la función ya no recibe la clínica: un parámetro que no se usa es
+ * una invitación a volver a pasárselo. Quién es la clínica lo dice el saludo.
  */
-export function identidadDeIris(clinica?: string | null): string {
-  const deLaClinica = clinica ? ` de ${clinica}` : ""
-  return `Soy Iris, tu asistente virtual de inteligencia artificial${deLaClinica}.`
+export function identidadDeIris(): string {
+  return "Soy Iris, tu asistente virtual de inteligencia artificial."
 }
 
 export function construirPresentacion(opciones: {
   nombre?: string | null
-  clinica?: string | null
   mensajeYaSaluda: boolean
 }): string {
-  const identidad = identidadDeIris(opciones.clinica)
+  const identidad = identidadDeIris()
 
   // Si el texto ya trae su propio saludo, no se le encima otro: sólo la
   // identificación, que es lo que no puede faltar.
@@ -162,7 +178,7 @@ export function construirPresentacion(opciones: {
  */
 export function anteponerPresentacion(
   mensaje: string,
-  opciones: { nombre?: string | null; clinica?: string | null },
+  opciones: { nombre?: string | null },
 ): string {
   let texto = mensaje || ""
   if (!texto.trim()) return texto
@@ -173,7 +189,6 @@ export function anteponerPresentacion(
   const nombre = primerNombre(opciones.nombre)
   const presentacion = construirPresentacion({
     nombre: opciones.nombre,
-    clinica: opciones.clinica,
     mensajeYaSaluda: YA_SALUDA.test(texto),
   })
 
@@ -295,9 +310,12 @@ export async function presentarSiCorresponde(
       return mensaje
     }
 
-    const [snapshot, config, contextoDelTurno] = await Promise.all([
+    // La configuración de la clínica se leía acá sólo para poner su nombre en
+    // la frase de identidad. Desde que la frase no lo lleva (ver
+    // `identidadDeIris`), esa lectura no hace falta: una consulta menos por
+    // conversación por día.
+    const [snapshot, contextoDelTurno] = await Promise.all([
       getPatientSnapshot(configId, phoneNumber).catch(() => null),
-      getWhatsAppConfigById(configId).catch(() => null),
       // El turno del que trata esta respuesta. En el camino de los botones ya
       // quedó guardado el del mensaje que el paciente tocó, así que acá se
       // puede saber si el snapshot del teléfono habla de otra persona.
@@ -311,7 +329,6 @@ export async function presentarSiCorresponde(
         nombreDelSnapshot: snapshot?.nombre,
         dniDelSnapshot: snapshot?.nrodoc,
       }),
-      clinica: config?.displayName,
     })
 
     await marcarPresentado(configId, phoneNumber)

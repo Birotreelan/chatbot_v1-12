@@ -55,7 +55,6 @@ const deps: ExecutorDeps = {
   configId: "cfg",
   clienteId: "cli",
   escalationPhone: "0800-345-9393",
-  clinicName: "Salud Ocular",
 }
 
 function consulta(aspecto: string, tipo?: string): DispatcherDecision {

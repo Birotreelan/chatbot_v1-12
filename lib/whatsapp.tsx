@@ -3039,7 +3039,6 @@ async function runPrimaryDispatcherNoFlow(
       configId: config.id,
       clienteId: config.cliente_id,
       escalationPhone: telefonoParaMensajes(config),
-      clinicName: config.displayName,
     }
     const execResult = await executeDispatcherDecision(dispatcherResult, dispatcherCtx, executorDeps)
     routerLogger.info('[Router primario] Acción', { action: execResult.action.type, note: execResult.logNote })
@@ -3304,7 +3303,6 @@ async function runInterjectionInActiveFlow(
       configId: config.id,
       clienteId: config.cliente_id,
       escalationPhone: telefonoParaMensajes(config),
-      clinicName: config.displayName,
     }
     const execResult = await executeDispatcherDecision(dispatcherResult, dispatcherCtx, executorDeps)
     const action = execResult.action
@@ -8120,7 +8118,6 @@ Informa que hubo un problema técnico y ofrece alternativas de contacto.`
               configId: config.id,
               clienteId: config.cliente_id,
               escalationPhone: telefonoParaMensajes(config),
-              clinicName: config.displayName,
             }
 
             const execResult = await executeDispatcherDecision(dispatcherResult, dispatcherCtx, executorDeps)
