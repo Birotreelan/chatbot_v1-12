@@ -1,18 +1,31 @@
 /**
- * La cuenta corriente entre lo que computamos y lo que cobró la tarjeta
- * (30/10/2026).
+ * La conciliación entre lo que computamos y lo que cobró la tarjeta
+ * (30/10/2026, corregida el 7/12/2026).
  *
- * ── Por qué una cuenta corriente y no una comparación mes a mes ────────────
+ * ── Por qué no es una comparación mes a mes ────────────────────────────────
  *
  * Porque los períodos no coinciden y no pueden coincidir. Nuestro panel cuenta
  * mensajes de un mes calendario; la tarjeta cierra en fechas móviles —27-Ago,
  * 01-Oct, 29-Oct— y encima Meta cobra por umbral, así que un cargo del 1-Oct
  * puede ser consumo de septiembre. Cualquier comparación mes contra mes va a
- * dar una diferencia, siempre, y esa diferencia no significa nada.
+ * dar una diferencia, siempre.
  *
- * Llevado como cuenta corriente, en cambio, cada mes suma lo computado y resta
- * lo imputado, y el saldo se arrastra. El mes suelto no cuadra; el ACUMULADO
- * cuadra al centavo. Es lo que se pidió.
+ * ── El saldo NO se arrastra ────────────────────────────────────────────────
+ *
+ * Hasta el 7/12 esto se llevaba como cuenta corriente: cada mes sumaba lo
+ * computado, restaba lo imputado, y el saldo seguía de largo. Daba oct 594,04
+ * → nov 895,81 → dic 1.226,64, un número que crecía todos los meses.
+ *
+ * Está mal, y lo señaló Nicolás: cada resumen salda su período. Cuando llega el
+ * resumen del 26/11, lo que había quedado abierto del resumen anterior ya entró
+ * ahí dentro —el período de la tarjeta es continuo, no se saltea días—. Sumar
+ * la diferencia de octubre a la de noviembre cuenta dos veces el mismo
+ * desfasaje: el de octubre no es plata pendiente, es el recorte de dos días que
+ * el resumen del 29/10 no alcanzó a cubrir y que el siguiente ya cobró.
+ *
+ * Queda UN saldo vivo: el del último resumen cargado. Los meses anteriores
+ * están saldados y los posteriores todavía no tienen con qué compararse, así
+ * que se muestran aparte como sin conciliar en vez de engordar el saldo.
  *
  * ── Se concilia el cargo NETO de Meta, no el costo con impuestos ───────────
  *
@@ -68,16 +81,28 @@ export interface FilaDeConciliacion {
    */
   impuestosARS: number
   /**
-   * Saldo acumulado al final del mes: saldo anterior + computado − imputado.
+   * La diferencia de ESTE mes: computado − imputado. No arrastra nada.
    *
-   * Positivo = computamos mensajes que la tarjeta todavía no cobró. Negativo =
-   * la tarjeta ya cobró más de lo que computamos, lo que pasa cuando un resumen
-   * abarca consumo de un mes anterior al primero conciliado.
+   * Positiva = computamos mensajes que el resumen de ese mes no alcanzó a
+   * cobrar. Negativa = el resumen cobró más, porque abarcó consumo anterior.
    *
-   * `null` cuando el mes no sabe sus mensajes: ahí la cadena se corta y no se
-   * puede seguir arrastrando un número que no existe.
+   * `null` cuando el mes no sabe cuántos mensajes tuvo.
    */
-  saldoUSD: number | null
+  diferenciaUSD: number | null
+  /**
+   * Es el saldo vivo: el mes del último resumen cargado.
+   *
+   * Hay exactamente una fila con esto en `true` mientras haya un resumen. Las
+   * anteriores están saldadas por los resúmenes que vinieron después.
+   */
+  esElSaldoVigente: boolean
+  /**
+   * Posterior al último resumen: computado pero todavía sin nada que lo cobre.
+   *
+   * No es saldo. Es consumo que ningún resumen vio todavía, y mezclarlo con el
+   * saldo fue justamente lo que hacía crecer el número todos los meses.
+   */
+  sinConciliar: boolean
 }
 
 export interface Conciliacion {
@@ -85,9 +110,21 @@ export interface Conciliacion {
   filas: FilaDeConciliacion[]
   computadoAcumuladoUSD: number
   imputadoAcumuladoUSD: number
-  /** La diferencia acumulada: lo computado que todavía no llegó al resumen. */
+  /**
+   * El único saldo vivo: la diferencia del mes del último resumen cargado.
+   *
+   * `null` si no hay ningún resumen, o si ese mes no sabe sus mensajes.
+   */
   saldoUSD: number | null
-  /** Meses que no saben sus mensajes y por eso cortan el arrastre. */
+  /** De qué mes es ese saldo, "YYYY-MM". `null` si no hay resúmenes. */
+  saldoDelPeriodo: string | null
+  /**
+   * Lo computado después del último resumen, que todavía no se puede conciliar.
+   *
+   * `null` si alguno de esos meses no sabe sus mensajes.
+   */
+  sinConciliarUSD: number | null
+  /** Meses que no saben sus mensajes. */
   mesesSinDato: string[]
   /** Resúmenes imputados a meses que no están en la lista. */
   resumenesFueraDeRango: string[]
@@ -117,7 +154,6 @@ export function conciliar(
 
   const filas: FilaDeConciliacion[] = []
   const mesesSinDato: string[] = []
-  let saldo: number | null = 0
   let computadoAcumuladoUSD = 0
   let imputadoAcumuladoUSD = 0
 
@@ -132,16 +168,8 @@ export function conciliar(
     const metaUSD = costoPorMensaje(mes.periodo).metaUSD
     const computadoUSD = mes.mensajesConCargo === null ? null : mes.mensajesConCargo * metaUSD
 
-    if (computadoUSD === null) {
-      mesesSinDato.push(mes.periodo)
-      // Una vez que falta un mes, el saldo de los siguientes no se puede
-      // afirmar: le faltaría un sumando. Se corta en vez de mostrar un número
-      // que parece bueno.
-      saldo = null
-    } else {
-      computadoAcumuladoUSD += computadoUSD
-      if (saldo !== null) saldo = saldo + computadoUSD - imputadoUSD
-    }
+    if (computadoUSD === null) mesesSinDato.push(mes.periodo)
+    else computadoAcumuladoUSD += computadoUSD
     imputadoAcumuladoUSD += imputadoUSD
 
     filas.push({
@@ -152,16 +180,45 @@ export function conciliar(
       resumenes: delMes.map((r) => r.cierre),
       cargosFijosUSD,
       impuestosARS,
-      saldoUSD: saldo,
+      diferenciaUSD: computadoUSD === null ? null : computadoUSD - imputadoUSD,
+      // Se completan abajo, cuando se sabe cuál fue el último mes con resumen.
+      esElSaldoVigente: false,
+      sinConciliar: false,
     })
   }
+
+  /**
+   * El último mes que tiene un resumen imputado.
+   *
+   * Se busca por posición y no por la fecha de cierre más nueva: el mes de
+   * imputación se puede corregir a mano al cargar el resumen, así que lo que
+   * manda es a qué mes quedó imputado, que es con lo que se compara.
+   */
+  let ultimoConResumen = -1
+  filas.forEach((f, i) => {
+    if (f.resumenes.length > 0) ultimoConResumen = i
+  })
+
+  let sinConciliarUSD: number | null = ultimoConResumen === -1 ? null : 0
+  filas.forEach((f, i) => {
+    if (i === ultimoConResumen) f.esElSaldoVigente = true
+    if (ultimoConResumen !== -1 && i > ultimoConResumen) {
+      f.sinConciliar = true
+      if (f.computadoUSD === null) sinConciliarUSD = null
+      else if (sinConciliarUSD !== null) sinConciliarUSD += f.computadoUSD
+    }
+  })
+
+  const vigente = ultimoConResumen === -1 ? null : filas[ultimoConResumen]
 
   return {
     desde,
     filas,
     computadoAcumuladoUSD,
     imputadoAcumuladoUSD,
-    saldoUSD: mesesSinDato.length > 0 ? null : computadoAcumuladoUSD - imputadoAcumuladoUSD,
+    saldoUSD: vigente ? vigente.diferenciaUSD : null,
+    saldoDelPeriodo: vigente ? vigente.periodo : null,
+    sinConciliarUSD,
     mesesSinDato,
     resumenesFueraDeRango,
   }

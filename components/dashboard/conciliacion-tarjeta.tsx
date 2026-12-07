@@ -10,12 +10,14 @@
  * mensajes de un mes calendario y la tarjeta cierra en fechas móviles, así que
  * los dos números nunca coinciden y la diferencia no se podía explicar.
  *
- * ── Por qué muestra una cuenta corriente y no una comparación ──────────────
+ * ── Por qué queda un solo saldo ────────────────────────────────────────────
  *
- * Porque mes a mes NO tiene que cuadrar, y presentarlo como si tuviera que
- * cuadrar sería prometer algo imposible. Lo que cuadra es el acumulado: cada
- * mes suma lo computado, resta lo imputado, y el saldo se arrastra. El
- * razonamiento completo está en lib/servicio-conciliacion.ts.
+ * Porque mes a mes NO tiene que cuadrar: nosotros contamos el mes calendario
+ * exacto y el resumen no, así que puede traer cobros del mes anterior o
+ * faltarle cobros del actual. Esa diferencia es el saldo del mes — y muere ahí:
+ * pagar el resumen siguiente salda también lo que venía de atrás. Hasta el
+ * 7/12/2026 esta tabla los sumaba todos y mostraba un número que crecía solo.
+ * El razonamiento completo está en lib/servicio-conciliacion.ts.
  *
  * ── Analizar y guardar son dos botones ─────────────────────────────────────
  *
@@ -117,7 +119,9 @@ interface FilaDeConciliacion {
   resumenes: string[]
   cargosFijosUSD: number
   impuestosARS: number
-  saldoUSD: number | null
+  diferenciaUSD: number | null
+  esElSaldoVigente: boolean
+  sinConciliar: boolean
 }
 
 interface Conciliacion {
@@ -126,6 +130,8 @@ interface Conciliacion {
   computadoAcumuladoUSD: number
   imputadoAcumuladoUSD: number
   saldoUSD: number | null
+  saldoDelPeriodo: string | null
+  sinConciliarUSD: number | null
   mesesSinDato: string[]
   resumenesFueraDeRango: string[]
 }
@@ -346,8 +352,9 @@ export function ConciliacionTarjeta({
           <CardTitle className="text-base">Conciliación con la tarjeta</CardTitle>
           <CardDescription>
             Lo que computamos contra lo que cobró la tarjeta, en dólares y sobre el cargo neto de
-            Meta. Los períodos de la tarjeta son móviles, así que el mes suelto no cuadra: lo que
-            cuadra es el acumulado, y la diferencia queda como saldo para el mes siguiente.
+            Meta. Nosotros contamos el mes calendario exacto y el resumen no: puede traer cobros
+            del mes anterior o faltarle cobros del actual. Esa diferencia es el saldo, y queda uno
+            solo: el del último resumen cargado.
           </CardDescription>
         </div>
         <Button variant="outline" size="sm" onClick={() => setAbierto((v) => !v)}>
@@ -635,7 +642,10 @@ export function ConciliacionTarjeta({
                       No incluye la percepción RG 5617 del 30 %, que la tarjeta
                       debita y devuelve en el resumen siguiente. */}
                   <TableHead className="text-right">Impuestos a pagar</TableHead>
-                  <TableHead className="text-right">Saldo acumulado</TableHead>
+                  {/* "Saldo acumulado" era el nombre de cuando se arrastraba
+                      (7/12/2026). Ya no: cada resumen salda su período, así
+                      que lo que queda vivo es un saldo solo. */}
+                  <TableHead className="text-right">Saldo</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -682,12 +692,30 @@ export function ConciliacionTarjeta({
                     <TableCell className="text-right">
                       {f.impuestosARS === 0 ? "—" : formatoARS.format(f.impuestosARS)}
                     </TableCell>
+                    {/* Tres estados distintos, y la diferencia importa: el
+                        saldo vivo es plata que todavía se va a cobrar, un
+                        saldo viejo ya lo cobró el resumen siguiente, y un mes
+                        sin resumen no tiene con qué compararse. Mostrarlos
+                        todos iguales fue lo que hizo que parecieran sumables. */}
                     <TableCell
-                      className={`text-right font-medium ${
-                        f.saldoUSD !== null && f.saldoUSD < 0 ? "text-destructive" : ""
+                      className={`text-right ${
+                        f.esElSaldoVigente
+                          ? `font-semibold ${f.diferenciaUSD !== null && f.diferenciaUSD < 0 ? "text-destructive" : ""}`
+                          : "text-muted-foreground"
                       }`}
                     >
-                      {f.saldoUSD === null ? "—" : formatoUSD.format(f.saldoUSD)}
+                      {f.sinConciliar ? (
+                        <span title="Todavía no hay resumen que cubra este mes">sin conciliar</span>
+                      ) : f.diferenciaUSD === null ? (
+                        "—"
+                      ) : (
+                        <>
+                          {formatoUSD.format(f.diferenciaUSD)}
+                          <span className="block text-[10px]">
+                            {f.esElSaldoVigente ? "pendiente" : "saldado"}
+                          </span>
+                        </>
+                      )}
                     </TableCell>
                   </TableRow>
                 ))}
@@ -714,6 +742,9 @@ export function ConciliacionTarjeta({
                   <TableCell className="text-right">
                     {formatoARS.format(conciliacion.filas.reduce((s, f) => s + f.impuestosARS, 0))}
                   </TableCell>
+                  {/* Las otras celdas de esta fila son sumas de la columna;
+                      ésta NO, y por eso dice de qué mes es. Antes mostraba la
+                      suma de los saldos, que era el error. */}
                   <TableCell
                     className={`text-right ${
                       conciliacion.saldoUSD !== null && conciliacion.saldoUSD < 0
@@ -722,6 +753,11 @@ export function ConciliacionTarjeta({
                     }`}
                   >
                     {conciliacion.saldoUSD === null ? "—" : formatoUSD.format(conciliacion.saldoUSD)}
+                    <span className="block text-[10px] font-normal text-muted-foreground">
+                      {conciliacion.saldoDelPeriodo
+                        ? `pendiente de ${mesLegible(conciliacion.saldoDelPeriodo)}`
+                        : "todavía sin resúmenes"}
+                    </span>
                   </TableCell>
                 </TableRow>
               </TableBody>
@@ -735,17 +771,26 @@ export function ConciliacionTarjeta({
               declara el resumen.
             </p>
             <p className="text-xs text-muted-foreground">
-              Saldo positivo = mensajes ya computados que la tarjeta todavía no cobró, normalmente
-              porque el período del resumen cerró antes que el mes. Negativo = el resumen abarcó
-              consumo anterior al primer mes conciliado. En los dos casos se arrastra y se compensa
-              solo.
+              Saldo positivo = mensajes ya computados que ese resumen no alcanzó a cobrar, porque
+              cerró antes que el mes. Negativo = el resumen abarcó consumo de antes. Los saldos{" "}
+              <span className="font-medium">no se suman</span>: al pagar un resumen queda pago
+              también lo que venía de atrás, así que los meses anteriores figuran como saldados y
+              el único pendiente es el del último resumen cargado.
             </p>
+            {conciliacion.sinConciliarUSD !== null && conciliacion.sinConciliarUSD > 0 && (
+              <p className="text-xs text-muted-foreground">
+                Aparte del saldo hay {formatoUSD.format(conciliacion.sinConciliarUSD)} computados
+                después del último resumen. No son saldo —todavía no hay con qué compararlos— y van
+                a entrar en el resumen que viene.
+              </p>
+            )}
 
             {conciliacion.mesesSinDato.length > 0 && (
               <p className="rounded border border-amber-500/40 bg-amber-500/5 px-2 py-1.5 text-xs text-amber-900">
                 No hay mensajes guardados para {conciliacion.mesesSinDato.map(mesLegible).join(", ")}
-                , así que el saldo acumulado no se puede afirmar y queda en blanco. Se arregla
-                abriendo esos meses en la pestaña Facturación, que es lo que congela el dato.
+                , así que esos meses no tienen con qué compararse y su saldo queda en blanco. Se
+                arregla abriendo esos meses en la pestaña Facturación, que es lo que congela el
+                dato.
               </p>
             )}
 

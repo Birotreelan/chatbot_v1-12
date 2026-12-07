@@ -19,8 +19,8 @@
  *
  * Entonces el resumen entero se imputa a UN mes, que por default es el del
  * cierre y se puede cambiar a mano. La diferencia contra lo computado ese mes
- * queda como saldo y se arrastra. Mes a mes no cuadra; el acumulado sí, al
- * centavo. Ver lib/servicio-conciliacion.ts.
+ * queda como saldo, y ese saldo muere cuando llega el resumen siguiente: al
+ * pagarlo queda pago también lo de atrás. Ver lib/servicio-conciliacion.ts.
  */
 
 import { getRedisClient } from "./redis"
@@ -141,9 +141,9 @@ export async function borrarResumen(cierre: string): Promise<void> {
 /**
  * Todos los resúmenes cargados, del más viejo al más nuevo.
  *
- * Se devuelven TODOS y no los de un mes: el saldo de la cuenta corriente es
- * acumulado, así que para saber el de octubre hay que haber recorrido todo lo
- * anterior. Filtrar acá sería arrastrar un saldo incompleto.
+ * Se devuelven TODOS y no los de un mes: la conciliación necesita saber cuál es
+ * el ÚLTIMO resumen cargado para decidir cuál es el saldo vivo, y eso no se
+ * puede responder mirando un mes solo.
  */
 export async function listarResumenes(): Promise<ResumenGuardado[]> {
   const redis = getRedisClient()
