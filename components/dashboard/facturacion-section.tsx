@@ -1,9 +1,11 @@
 "use client"
 
 import { useState, useEffect, useCallback } from "react"
+import { Download, Loader2 } from "lucide-react"
 import { MonthSelector, getCurrentMonthValue } from "./month-selector"
 import { esReglaAnterior, reglaDelPeriodo, REGLAS } from "@/lib/facturacion-reglas"
-import { FacturacionTable } from "./facturacion-table"
+import { FacturacionTable, type TotalesDeLaTabla } from "./facturacion-table"
+import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 
 const formatoUSD = new Intl.NumberFormat("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
@@ -157,6 +159,75 @@ export function FacturacionSection() {
     }
   }
 
+  /**
+   * Exportar a Excel (7/12/2026). Pedido de Nicolás: Servicio ya lo tenía.
+   *
+   * ── Las filas se mandan, no se recalculan ────────────────────────────────
+   *
+   * Salen de lo que las dos tablas acaban de reportar, que es lo que está en
+   * pantalla, con su precio y su cotización —los del cierre, en un mes
+   * cerrado—. El servidor sólo arma el archivo. Es el mismo criterio que en
+   * Servicio, y acá pesa más: de esta planilla salen las facturas.
+   *
+   * ── Qué lleva de más que la de Servicio ──────────────────────────────────
+   *
+   * Alias y CUIT, que son los datos para cobrar y los muestra esta tabla. La
+   * lista de campos vive en lib/servicio-exportacion.ts, así que una columna
+   * nueva en la pantalla no se manda sola.
+   */
+  const [totalesConIA, setTotalesConIA] = useState<TotalesDeLaTabla | null>(null)
+  const [totalesSinIA, setTotalesSinIA] = useState<TotalesDeLaTabla | null>(null)
+  // Los dos `useCallback` no son decoración: sin ellos la función sería nueva
+  // en cada render y la tabla volvería a avisar en cada uno.
+  const recibirConIA = useCallback((t: TotalesDeLaTabla | null) => setTotalesConIA(t), [])
+  const recibirSinIA = useCallback((t: TotalesDeLaTabla | null) => setTotalesSinIA(t), [])
+
+  const [exportando, setExportando] = useState(false)
+  const [errorAlExportar, setErrorAlExportar] = useState<string | null>(null)
+
+  const exportar = async () => {
+    if (!totalesConIA || !totalesSinIA) return
+    setExportando(true)
+    setErrorAlExportar(null)
+    try {
+      const r = await fetch("/api/facturacion/exportar", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mes: month,
+          dolarVenta,
+          grupos: [
+            { titulo: "Clientes Wpp con IA", filas: totalesConIA.filasExportables },
+            { titulo: "Clientes Wpp sin IA", filas: totalesSinIA.filasExportables },
+          ],
+        }),
+      })
+      if (!r.ok) {
+        const data = await r.json().catch(() => ({}))
+        throw new Error(data.error || "No se pudo generar el Excel")
+      }
+
+      // Por Blob y no por una URL con los datos: el archivo viene en la
+      // respuesta del POST, que es el único lugar donde existe.
+      const blob = await r.blob()
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement("a")
+      a.href = url
+      a.download = `facturacion-${month}.xlsx`
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      URL.revokeObjectURL(url)
+    } catch (err) {
+      console.error("Error exportando la facturación:", err)
+      // En el panel y no en un `alert` (7/12/2026): un alert se cierra y no
+      // queda rastro de por qué no bajó el archivo.
+      setErrorAlExportar(err instanceof Error ? err.message : "No se pudo generar el Excel")
+    } finally {
+      setExportando(false)
+    }
+  }
+
   const esMesEnCurso = month === getCurrentMonthValue()
 
   // La regla que rige para el mes que se está mirando. Sale del registro de
@@ -174,6 +245,26 @@ export function FacturacionSection() {
       <div className="flex flex-wrap items-center gap-3">
         <MonthSelector value={month} onChange={setMonth} />
         {esMesEnCurso && <span className="text-sm font-semibold text-red-600">Consumo en curso</span>}
+        {/* Deshabilitado hasta que carguen las DOS tablas: un archivo con una
+            sola se baja igual y nadie se entera de que faltaba la otra. */}
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={exportar}
+          disabled={exportando || !totalesConIA || !totalesSinIA}
+          title={
+            !totalesConIA || !totalesSinIA
+              ? "Esperando que carguen las dos tablas"
+              : "Detalle por clínica de las dos tablas, con alias y CUIT"
+          }
+        >
+          {exportando ? (
+            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+          ) : (
+            <Download className="mr-2 h-4 w-4" />
+          )}
+          Exportar a Excel
+        </Button>
         {/* `ml-auto` sólo cuando hay sitio: envuelto, empujarlo a la derecha
             lo deja solo en su renglón, contra el borde. */}
         <div className="flex items-center gap-2 rounded-lg border bg-muted/50 px-3 py-2 sm:ml-auto sm:px-4">
@@ -280,7 +371,18 @@ export function FacturacionSection() {
         )}
       </div>
 
-      <FacturacionTable month={month} dolarVenta={dolarVenta} recargar={version} />
+      {errorAlExportar && (
+        <p className="rounded border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+          {errorAlExportar}
+        </p>
+      )}
+
+      <FacturacionTable
+        month={month}
+        dolarVenta={dolarVenta}
+        recargar={version}
+        onTotales={recibirConIA}
+      />
 
       <FacturacionTable
         title="Facturación de clientes Wpp sin IA"
@@ -289,6 +391,7 @@ export function FacturacionSection() {
         month={month}
         dolarVenta={dolarVenta}
         recargar={version}
+        onTotales={recibirSinIA}
       />
     </div>
   )

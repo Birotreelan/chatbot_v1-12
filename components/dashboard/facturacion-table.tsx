@@ -685,6 +685,11 @@ export function FacturacionTable({
     const { precio, ingresoUSD, ingresoARS } = valoresDeLaFila(c)
     return {
       cliente: c.nombreCliente,
+      // Por clienteId y no por clienteIdBase: es la clave de la FILA. Dos sedes
+      // del mismo cliente comparten la base y tienen alias y CUIT distintos —es
+      // el bug de los campos "encadenados" que se arregló acá mismo—.
+      alias: mostrarAliasYCuit ? (alias[c.clienteId] ?? "") : undefined,
+      cuit: mostrarAliasYCuit ? (cuit[c.clienteId] ?? []) : undefined,
       recordatorios: c.recordatorios ?? null,
       mensajesDeServicio: c.serviciosFacturados ?? null,
       interacciones: c.totalInteracciones || 0,
@@ -763,6 +768,14 @@ export function FacturacionTable({
     hayDesglose,
     hayCosto,
     filasSinCosto,
+    /**
+     * Alias y CUIT entran en las filas exportables, así que el aviso tiene que
+     * rehacerse cuando se editan (7/12/2026). Son objetos, pero de estado: la
+     * identidad sólo cambia cuando alguien los cambia de verdad, así que no
+     * reabren el bucle que las dependencias numéricas vinieron a evitar.
+     */
+    alias,
+    cuit,
   ])
 
   return (
