@@ -62,9 +62,25 @@ export function EnlaceDePaso({
       className={cn(className, pendiente && "opacity-70")}
     >
       {children}
+      {/**
+       * `ml-2` y no `ml-auto` (16/12/2026).
+       *
+       * El margen automático se come todo el espacio libre de la fila, y eso
+       * PISA al `justify-center` del contenedor: en el botón "Sí, continuar"
+       * —`flex w-full items-center justify-center`— el texto saltaba al borde
+       * izquierdo apenas aparecía el spinner. Es lo que reportó Nicolás como
+       * "rotura de los elementos del botón".
+       *
+       * El `ml-auto` estaba pensado para las filas de opciones, donde deja el
+       * spinner contra el borde derecho. Eso ahora lo resuelve la fila misma
+       * —su texto crece y empuja— en vez de pedírselo al spinner: ver
+       * `elegir-filtro.tsx`. Así este componente tiene UNA regla que sirve
+       * para las dos formas, en vez de una que funciona en una y rompe la
+       * otra.
+       */}
       {pendiente && (
         <Loader2
-          className="ml-auto h-5 w-5 shrink-0 animate-spin text-muted-foreground"
+          className="ml-2 h-5 w-5 shrink-0 animate-spin text-muted-foreground"
           aria-label="Cargando"
         />
       )}

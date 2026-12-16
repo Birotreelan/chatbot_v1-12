@@ -67,13 +67,28 @@ export function ElegirFiltro({
      */
     deshabilitada?: boolean
   }>
-  /** Lo ya elegido en pasos anteriores, para no perderlo. */
-  conservar?: Record<string, string>
+  /**
+   * Lo ya elegido en pasos anteriores, para no perderlo.
+   *
+   * ── Obligatorio, y vacío se escribe `{}` (16/12/2026) ───────────────────
+   *
+   * Era opcional, y olvidarlo costó tres errores con la misma forma: la sede
+   * que se perdía al elegir profesional, el "corregir mis datos" que volvía a
+   * pedir el DNI, y ahora la pantalla de verificación que aparecía dos veces
+   * porque la lista de sedes descartaba el `verificado=1`.
+   *
+   * Los tres se veían igual —el portal "se olvida" de algo que el paciente ya
+   * había hecho— y los tres eran una URL armada con menos campos de los que
+   * tenía a mano. Un prop opcional no avisa nada cuando falta; uno obligatorio
+   * lo convierte en un error de compilación, y escribir `conservar={{}}` es
+   * una decisión visible de no arrastrar nada.
+   */
+  conservar: Record<string, string>
 }) {
   return (
     <div className="space-y-2">
       {opciones.map((opcion) => {
-        const params = new URLSearchParams({ ...(conservar || {}), [campo]: opcion.id })
+        const params = new URLSearchParams({ ...conservar, [campo]: opcion.id })
 
         const contenido = (
           <>
@@ -83,7 +98,13 @@ export function ElegirFiltro({
                 opcion.deshabilitada ? "bg-muted-foreground/30" : "bg-primary"
               }`}
             />
-            <span className="min-w-0">
+            {/* `flex-1`: el texto ocupa la fila y deja al spinner de
+                `EnlaceDePaso` contra el borde derecho, que es donde estaba
+                cuando el spinner se lo pedía con `ml-auto`. El cambio es que
+                ahora lo decide ESTA fila, que es la que conoce su forma, y no
+                el spinner, que se dibuja también dentro de botones centrados
+                —y ahí el `ml-auto` descolocaba el texto (16/12/2026)—. */}
+            <span className="min-w-0 flex-1">
               <span className="block font-medium">{opcion.nombre}</span>
               {opcion.detalle && (
                 <span className="mt-0.5 block text-sm text-muted-foreground sm:text-[15px]">

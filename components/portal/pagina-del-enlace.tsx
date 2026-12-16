@@ -985,7 +985,20 @@ export async function PaginaDelEnlace({
       <>
         {volverArriba(volverQuitando())}
         <EncabezadoDelPaso formato={formato} paso="elegir_sede" />
-        <ElegirFiltro ruta={ruta} token={token} campo="sedeId" opciones={sedesParaElegir} />
+        {/* `conservar` faltaba (16/12/2026). Sin él, tocar una sede armaba la
+            URL con `sedeId` y NADA más: se perdía el `verificado=1`, y
+            `decidirPaso` devolvía al paciente a la pantalla de verificar los
+            datos que acababa de confirmar. Reportado por Nicolás —"me vuelve a
+            mostrar el paso de confirmación una vez más"— y de ahí que a la
+            segunda anduviera: para entonces la sede ya viajaba en `elegido`
+            junto con el `verificado`. */}
+        <ElegirFiltro
+          ruta={ruta}
+          token={token}
+          campo="sedeId"
+          opciones={sedesParaElegir}
+          conservar={elegido}
+        />
       </>,
     )
   }
@@ -1719,11 +1732,13 @@ function VerTodos({
   etiqueta: string
   /** La línea de abajo, igual que en las opciones de la lista. */
   detalle?: string
-  conservar?: Record<string, string>
+  /** Obligatorio por lo mismo que en `ElegirFiltro`: este enlace también se
+      lleva al paciente al paso siguiente, y lo que no se pasa se pierde. */
+  conservar: Record<string, string>
   /** "p" o "c". Ver `rutaDelFormato`: sin esto el chat volvía a las pantallas. */
   ruta: string
 }) {
-  const params = new URLSearchParams({ ...(conservar || {}), sinFiltro: "1" })
+  const params = new URLSearchParams({ ...conservar, sinFiltro: "1" })
   return (
     <EnlaceDePaso
       href={`/${ruta}/${token}?${params.toString()}`}
