@@ -1,5 +1,11 @@
 import { getRedisClient } from "./redis"
 import type { DaySchedule } from "./types"
+import {
+  excepcionQueCubre,
+  getExcepcionesDeAtencion,
+  hoyEnLaZona,
+  type ExcepcionDeAtencion,
+} from "./human-support-excepciones"
 
 const SCHEDULE_PREFIX = "human_support_schedule:"
 const SCHEDULE_TTL = 365 * 24 * 60 * 60 // 1 año
@@ -32,33 +38,93 @@ export async function setHumanSupportSchedule(
 // ─── Schedule checker ─────────────────────────────────────────────────────────
 
 /**
- * Returns true if the current moment falls within any enabled period
- * of the schedule. If the schedule is empty or has no enabled days,
- * returns true (no restriction = always available).
+ * ¿Hay atención humana ahora, y si no, por qué? (17/12/2026)
+ *
+ * ── Por qué un veredicto y no un booleano ──────────────────────────────────
+ *
+ * Porque "hoy es feriado" y "son las 8 de la mañana" llevan a mensajes
+ * distintos: en el primero no sirve decirle al paciente que vuelva dentro del
+ * horario, porque hoy ese horario no existe. El motivo viaja con la respuesta
+ * para que quien le habla al paciente pueda elegir qué decirle.
  */
-export function isWithinHumanSupportHours(
-  schedule: DaySchedule[],
-  timezone: string = "America/Argentina/Buenos_Aires",
-): boolean {
-  const enabledDays = schedule.filter((d) => d.enabled && d.periods?.length > 0)
-  if (enabledDays.length === 0) return true // no restrictions configured
+export type VeredictoDeAtencion =
+  | { disponible: true }
+  /** Hoy la clínica no atiende: feriado, vacaciones, lo que haya cargado. */
+  | { disponible: false; motivo: "dia_sin_atencion"; excepcion: ExcepcionDeAtencion }
+  /** El día sí se atiende, pero no a esta hora. */
+  | { disponible: false; motivo: "fuera_de_horario" }
 
-  // Get current time in the clinic's timezone
+/**
+ * El veredicto, a partir de la grilla y de los días cargados como sin atención.
+ *
+ * ── Las excepciones se miran PRIMERO, y eso no es un detalle ───────────────
+ *
+ * Una grilla vacía significa "sin restricciones" y devuelve disponible: así
+ * tiene que ser, porque leer "no configuró horarios" como "no atiende nunca"
+ * apagaría la función para toda clínica que encendió el switch y no tocó la
+ * grilla. Pero si las excepciones se evaluaran después de ese atajo, la clínica
+ * sin grilla —que son varias— seguiría ofreciendo atención el 25 de diciembre
+ * aunque lo haya cargado. El feriado vale por sí solo.
+ *
+ * ── Las excepciones no se pueden olvidar ───────────────────────────────────
+ *
+ * El parámetro es obligatorio. Antes esto era `isWithinHumanSupportHours`, que
+ * tomaba sólo la grilla, y la llamaban seis lugares distintos: agregar los
+ * feriados como un chequeo aparte habría significado acordarse en los seis, hoy
+ * y en cada rama que se agregue mañana. Es exactamente la forma de error que ya
+ * nos costó el menú del paciente nuevo y las dos copias del `intentMap`.
+ */
+export function evaluarAtencionHumana(
+  schedule: DaySchedule[],
+  excepciones: ExcepcionDeAtencion[],
+  timezone: string = "America/Argentina/Buenos_Aires",
+): VeredictoDeAtencion {
+  const excepcion = excepcionQueCubre(excepciones, hoyEnLaZona(timezone))
+  if (excepcion) return { disponible: false, motivo: "dia_sin_atencion", excepcion }
+
+  const enabledDays = schedule.filter((d) => d.enabled && d.periods?.length > 0)
+  if (enabledDays.length === 0) return { disponible: true } // sin restricciones
+
+  // La hora actual en la zona de la clínica.
   const now = new Date()
   const localStr = now.toLocaleString("en-US", { timeZone: timezone })
   const local = new Date(localStr)
 
-  const currentDayOfWeek = local.getDay() // 0=Sunday … 6=Saturday
+  const currentDayOfWeek = local.getDay() // 0=domingo … 6=sábado
   const currentMinutes = local.getHours() * 60 + local.getMinutes()
 
   const todaySchedule = enabledDays.find((d) => d.dayOfWeek === currentDayOfWeek)
-  if (!todaySchedule) return false // today not in schedule
+  if (!todaySchedule) return { disponible: false, motivo: "fuera_de_horario" }
 
-  return todaySchedule.periods.some((p) => {
+  const dentro = todaySchedule.periods.some((p) => {
     const start = timeToMinutes(p.startTime)
     const end = timeToMinutes(p.endTime)
     return currentMinutes >= start && currentMinutes < end
   })
+
+  return dentro ? { disponible: true } : { disponible: false, motivo: "fuera_de_horario" }
+}
+
+/**
+ * El veredicto de una clínica, leyendo las dos cosas de Redis.
+ *
+ * Es la puerta por la que entran todos los llamadores. Que la lectura de las
+ * excepciones viva acá adentro y no en cada uno es lo que hace que no se pueda
+ * atender un feriado por olvido.
+ */
+export async function evaluarAtencionHumanaDeLaClinica(
+  configId: string,
+  timezone: string = "America/Argentina/Buenos_Aires",
+): Promise<VeredictoDeAtencion & { horarios: DaySchedule[] }> {
+  const [horarios, excepciones] = await Promise.all([
+    getHumanSupportSchedule(configId),
+    getExcepcionesDeAtencion(configId),
+  ])
+
+  // Los horarios vuelven con el veredicto porque casi todos los llamadores los
+  // necesitan después para decirle al paciente cuándo sí: pedirlos de nuevo
+  // sería una segunda lectura de lo mismo.
+  return { ...evaluarAtencionHumana(horarios, excepciones, timezone), horarios }
 }
 
 function timeToMinutes(time: string): number {

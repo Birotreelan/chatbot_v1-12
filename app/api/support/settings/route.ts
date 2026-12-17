@@ -7,6 +7,10 @@ import {
   getHumanSupportSchedule,
   setHumanSupportSchedule,
 } from "@/lib/human-support-schedule"
+import {
+  getExcepcionesDeAtencion,
+  setExcepcionesDeAtencion,
+} from "@/lib/human-support-excepciones"
 import type { DaySchedule } from "@/lib/types"
 
 export const dynamic = "force-dynamic"
@@ -32,6 +36,10 @@ export async function GET(request: Request) {
       configs.map(async (config) => {
         const flags = await getClientFeatureFlags(config.id)
         const schedule = await getHumanSupportSchedule(config.id)
+        // Los días sin atención viajan junto al horario: son la misma pregunta
+        // —"¿cuándo hay alguien?"— y pedirlos aparte obligaría a la pantalla a
+        // hacer dos viajes para dibujar una sola sección.
+        const excepciones = await getExcepcionesDeAtencion(config.id)
         return {
           configId: config.id,
           configName: config.displayName || config.alias || config.id,
@@ -39,6 +47,7 @@ export async function GET(request: Request) {
           humanSupport: flags.humanSupport ?? false,
           humanSupportOfferToPatient: flags.humanSupportOfferToPatient ?? false,
           humanSupportSchedule: schedule,
+          excepciones,
         }
       })
     )
@@ -53,6 +62,7 @@ export async function GET(request: Request) {
 // ── POST: update a flag or the schedule ───────────────────────────────────────
 // Body (flag):     { configId, action: "flag",     flag: AllowedFlag,   value: boolean }
 // Body (schedule): { configId, action: "schedule", schedule: DaySchedule[] }
+// Body (días sin atención): { configId, action: "excepciones", excepciones: ExcepcionDeAtencion[] }
 export async function POST(request: Request) {
   try {
     const session = await getSessionFromRequest(request)
@@ -126,6 +136,41 @@ export async function POST(request: Request) {
 
       await setHumanSupportSchedule(configId, schedule)
       return NextResponse.json({ success: true, schedule })
+    }
+
+    // ── días sin atención (feriados, vacaciones) ────────────────────────────
+    //
+    // Se manda la lista entera y reemplaza a la guardada, igual que el horario.
+    // Nada de "agregar uno" y "borrar uno": con dos operaciones habría que
+    // decidir qué pasa cuando dos personas del mismo equipo editan a la vez, y
+    // la respuesta —la última pantalla que guardó manda— es justo lo que hace
+    // una lista completa sin pedir nada.
+    if (action === "excepciones") {
+      const { excepciones } = body
+
+      if (!Array.isArray(excepciones)) {
+        return NextResponse.json(
+          { success: false, error: "Lista de días inválida" },
+          { status: 400 },
+        )
+      }
+
+      // Un año de feriados más las vacaciones no llega a cincuenta. El tope
+      // está para que un error de la pantalla no escriba una lista enorme en
+      // Redis, no porque haya un caso que lo necesite.
+      if (excepciones.length > 200) {
+        return NextResponse.json(
+          { success: false, error: "Demasiados días cargados" },
+          { status: 400 },
+        )
+      }
+
+      // `setExcepcionesDeAtencion` normaliza —descarta lo que no es fecha, da
+      // vuelta los rangos al revés, fusiona los solapados— y devuelve lo que
+      // quedó guardado. Se responde ESO y no lo que vino: así la pantalla
+      // muestra lo mismo que el bot va a leer.
+      const guardadas = await setExcepcionesDeAtencion(configId, excepciones)
+      return NextResponse.json({ success: true, excepciones: guardadas })
     }
 
     return NextResponse.json({ success: false, error: `Acción no válida: ${action}` }, { status: 400 })

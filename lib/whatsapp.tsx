@@ -73,11 +73,14 @@ import {
   registrarArchivoEntrante,
 } from "./human-support"
 import {
-  getHumanSupportSchedule,
-  isWithinHumanSupportHours,
+  evaluarAtencionHumanaDeLaClinica,
   formatSupportHoursLines,
   formatSupportHoursForPatient,
 } from "./human-support-schedule"
+import {
+  periodoLegible,
+  type ExcepcionDeAtencion,
+} from "./human-support-excepciones"
 import type { DaySchedule, HumanSupportMessage, MediaAdjunta } from "./types"
 import { formatScheduleForSystemBlock } from "./utils/schedule-formatter"
 import {
@@ -2690,6 +2693,51 @@ function buildHumanOffHoursMessage(escalationPhone: string | undefined, hoursLin
   )
 }
 
+/**
+ * Hoy la clínica no atiende: feriado, vacaciones, lo que haya cargado
+ * (17/12/2026).
+ *
+ * ── Por qué no alcanza el mensaje de fuera de horario ──────────────────────
+ *
+ * Porque ése invita a volver dentro del horario, y hoy ese horario no existe.
+ * El paciente que lee "atendemos de 9 a 18" un 25 de diciembre vuelve a las 10
+ * y se encuentra con lo mismo: le dimos una instrucción que no funciona.
+ *
+ * Por eso lo primero que dice es HASTA CUÁNDO, que es lo único que le sirve
+ * para decidir si espera o llama. El motivo va si la clínica lo cargó —es un
+ * campo opcional del panel— y los horarios quedan abajo, como referencia de lo
+ * que pasa cuando vuelva, no como una invitación a volver hoy.
+ */
+function buildDiaSinAtencionMessage(
+  escalationPhone: string | undefined,
+  excepcion: ExcepcionDeAtencion,
+  hoursLines: string[],
+): string {
+  const periodo = periodoLegible(excepcion)
+  // "No atendemos el 25 de diciembre" se lee raro cuando hoy ES el 25. Con un
+  // rango, en cambio, decir el período entero es justo lo que el paciente
+  // necesita para saber cuándo volver.
+  const cuando =
+    excepcion.desde === excepcion.hasta
+      ? "Hoy no tenemos atención por este medio"
+      : `No tenemos atención por este medio ${periodo}`
+  const porque = excepcion.motivo ? ` (${excepcion.motivo})` : ""
+
+  const phoneLine = escalationPhone
+    ? fraseDerivacion("Para hablar con alguien del equipo, comunicate directamente con la clínica", escalationPhone)
+    : "Para hablar con alguien del equipo, comunicate directamente con la clínica."
+
+  const hoursBlock = hoursLines.length
+    ? `\n\nCuando retomemos, nuestros horarios son:\n\n${hoursLines.map((l) => `- ${l}.`).join("\n")}`
+    : ""
+
+  return (
+    `${cuando}${porque}.\n\n` +
+    `${phoneLine}${hoursBlock}\n\n` +
+    `Si necesitás gestionar un turno mediante el asistente de inteligencia artificial, escribí la palabra "turno".`
+  )
+}
+
 /** Mensaje de fallback cuando no podemos derivar a un agente en este momento. */
 function buildHumanUnavailableMessage(escalationPhone?: string, hoursStr?: string): string {
   const phoneLine = escalationPhone
@@ -2723,6 +2771,16 @@ type DisponibilidadHumana =
   | { disponible: false; motivo: "deshabilitado" }
   /** Está habilitada, pero ahora no hay nadie. Se devuelven los horarios. */
   | { disponible: false; motivo: "fuera_de_horario"; horarios: DaySchedule[] }
+  /**
+   * Hoy la clínica no atiende (feriado, vacaciones). Distinto de
+   * "fuera_de_horario": ahí sirve decir a qué hora volver, acá no (17/12/2026).
+   */
+  | {
+      disponible: false
+      motivo: "dia_sin_atencion"
+      excepcion: ExcepcionDeAtencion
+      horarios: DaySchedule[]
+    }
 
 async function disponibilidadHumana(config: any): Promise<DisponibilidadHumana> {
   const flags = await getEffectiveFeatureFlags(config.id)
@@ -2731,19 +2789,35 @@ async function disponibilidadHumana(config: any): Promise<DisponibilidadHumana> 
     return { disponible: false, motivo: "deshabilitado" }
   }
 
-  const horarios = await getHumanSupportSchedule(config.id)
   const timezone = config.timezone || "America/Argentina/Buenos_Aires"
 
-  // Una grilla vacía NO cierra la atención: `isWithinHumanSupportHours`
-  // devuelve true sin restricciones configuradas, y así tiene que ser —
-  // interpretar "no configuró horarios" como "no atiende nunca" apagaría la
-  // función para toda clínica que encendió el switch y no tocó la grilla.
-  if (!isWithinHumanSupportHours(horarios, timezone)) {
+  // Una grilla vacía NO cierra la atención: sin restricciones configuradas el
+  // veredicto es disponible, y así tiene que ser — interpretar "no configuró
+  // horarios" como "no atiende nunca" apagaría la función para toda clínica que
+  // encendió el switch y no tocó la grilla. Los días cargados como sin atención
+  // sí cierran, con grilla o sin ella: ver `evaluarAtencionHumana`.
+  const veredicto = await evaluarAtencionHumanaDeLaClinica(config.id, timezone)
+
+  if (!veredicto.disponible && veredicto.motivo === "dia_sin_atencion") {
+    console.info(
+      `[HUMANO] ${config.id}: no se ofrece — día sin atención ` +
+        `(${veredicto.excepcion.desde} a ${veredicto.excepcion.hasta}` +
+        `${veredicto.excepcion.motivo ? `, "${veredicto.excepcion.motivo}"` : ""}, tz ${timezone})`,
+    )
+    return {
+      disponible: false,
+      motivo: "dia_sin_atencion",
+      excepcion: veredicto.excepcion,
+      horarios: veredicto.horarios,
+    }
+  }
+
+  if (!veredicto.disponible) {
     console.info(
       `[HUMANO] ${config.id}: no se ofrece — fuera del horario de atención ` +
-        `(${horarios.length} día(s) configurado(s), tz ${timezone})`,
+        `(${veredicto.horarios.length} día(s) configurado(s), tz ${timezone})`,
     )
-    return { disponible: false, motivo: "fuera_de_horario", horarios }
+    return { disponible: false, motivo: "fuera_de_horario", horarios: veredicto.horarios }
   }
 
   return { disponible: true }
@@ -2824,6 +2898,20 @@ async function offerHumanOrSendPhone(
   // `handleDeriveToHuman` ya distinguía los dos casos cuando el paciente pedía
   // un humano explícitamente. Acá faltaba, y es el camino por el que pasa la
   // opción "otra consulta" del menú, que es mucho más transitado.
+  // Hoy no se atiende: el mensaje dice hasta cuándo, no a qué hora volver.
+  if (!disponibilidad.disponible && disponibilidad.motivo === "dia_sin_atencion") {
+    await sendDirectResponse(
+      ctx,
+      buildDiaSinAtencionMessage(
+        telefonoParaMensajes(config, { ultimaSalida: true }),
+        disponibilidad.excepcion,
+        formatSupportHoursLines(disponibilidad.horarios),
+      ),
+      `${phase}-dia-sin-atencion`,
+    )
+    return
+  }
+
   if (!disponibilidad.disponible && disponibilidad.motivo === "fuera_de_horario") {
     await sendDirectResponse(
       ctx,
@@ -2918,11 +3006,22 @@ async function handleDeriveToHuman(
       return true
     }
 
-    // Fallback 2: fuera del horario de atención → derivar al teléfono (con el horario).
-    const schedule = await getHumanSupportSchedule(config.id)
+    // Fallback 2: hoy no se atiende, o estamos fuera del horario → teléfono.
     const timezone = config.timezone || "America/Argentina/Buenos_Aires"
-    if (!isWithinHumanSupportHours(schedule, timezone)) {
-      const hoursLines = formatSupportHoursLines(schedule)
+    const veredicto = await evaluarAtencionHumanaDeLaClinica(config.id, timezone)
+    const hoursLines = formatSupportHoursLines(veredicto.horarios)
+
+    if (!veredicto.disponible && veredicto.motivo === "dia_sin_atencion") {
+      logger.info("Día sin atención → fallback a teléfono", { excepcion: veredicto.excepcion })
+      await sendDirectResponse(
+        ctxDirect,
+        buildDiaSinAtencionMessage(escalationPhone, veredicto.excepcion, hoursLines),
+        "derive-human-dia-sin-atencion",
+      )
+      return true
+    }
+
+    if (!veredicto.disponible) {
       logger.info("Fuera de horario de atención → fallback a teléfono", { hoursLines })
       await sendDirectResponse(ctxDirect, buildHumanOffHoursMessage(escalationPhone, hoursLines), "derive-human-offhours")
       return true
@@ -3937,11 +4036,16 @@ export async function handleMessage(value: any) {
             )
           },
           atencionHumanaHabilitada: async () => (await getEffectiveFeatureFlags(config.id)).humanSupport,
+          // Mira también los días cargados como sin atención, no sólo la
+          // grilla: un feriado tiene que contar como "no hay nadie" igual que
+          // las 3 de la mañana.
           enHorario: async () =>
-            isWithinHumanSupportHours(
-              await getHumanSupportSchedule(config.id),
-              config.timezone || "America/Argentina/Buenos_Aires",
-            ),
+            (
+              await evaluarAtencionHumanaDeLaClinica(
+                config.id,
+                config.timezone || "America/Argentina/Buenos_Aires",
+              )
+            ).disponible,
           abrirSesion: async ({ motivo, resumen }) => {
             // El hilo, con el mismo patrón que las otras derivaciones: si no se
             // puede resolver, vacío. Una sesión sin hilo se atiende igual; una
@@ -4501,8 +4605,12 @@ export async function handleMessage(value: any) {
         // el archivo la respondió.
         await clearPendingHumanSupportOffer(config.id, userPhoneNumber).catch(() => {})
 
-        const horarios = await getHumanSupportSchedule(config.id)
-        const enHorario = isWithinHumanSupportHours(horarios)
+        const veredictoDelArchivo = await evaluarAtencionHumanaDeLaClinica(
+          config.id,
+          config.timezone || "America/Argentina/Buenos_Aires",
+        )
+        const horarios = veredictoDelArchivo.horarios
+        const enHorario = veredictoDelArchivo.disponible
 
         // El texto vive en lib/media-entrante.ts, donde está testeado: las
         // palabras que usa deciden si el paciente recibe o no el saludo del

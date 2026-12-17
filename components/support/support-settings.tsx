@@ -3,12 +3,14 @@
 import { useEffect, useState, useCallback } from "react"
 import { useSession } from "./session-provider"
 import { ScheduleConfigurator } from "@/components/dashboard/schedule-configurator"
+import { DiasSinAtencion } from "@/components/dashboard/dias-sin-atencion"
 import { Switch } from "@/components/ui/switch"
 import { Label } from "@/components/ui/label"
 import { Button } from "@/components/ui/button"
 import { Separator } from "@/components/ui/separator"
-import { Users, Bot, AlertCircle, Clock, Check } from "lucide-react"
+import { Users, Bot, AlertCircle, Clock, Check, CalendarOff } from "lucide-react"
 import type { DaySchedule } from "@/lib/types"
+import type { ExcepcionDeAtencion } from "@/lib/human-support-excepciones"
 
 interface ConfigSettings {
   configId: string
@@ -17,6 +19,8 @@ interface ConfigSettings {
   humanSupport: boolean
   humanSupportOfferToPatient: boolean
   humanSupportSchedule: DaySchedule[]
+  /** Feriados y vacaciones: los días que no siguen la grilla (17/12/2026). */
+  excepciones: ExcepcionDeAtencion[]
 }
 
 export function SupportSettings() {
@@ -26,6 +30,9 @@ export function SupportSettings() {
   const [savingSchedule, setSavingSchedule] = useState<string | null>(null)
   const [savedSchedule, setSavedSchedule] = useState<string | null>(null)
   const [localSchedules, setLocalSchedules] = useState<Record<string, DaySchedule[]>>({})
+  const [localExcepciones, setLocalExcepciones] = useState<Record<string, ExcepcionDeAtencion[]>>({})
+  const [savingExcepciones, setSavingExcepciones] = useState<string | null>(null)
+  const [savedExcepciones, setSavedExcepciones] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const { getAuthHeaders, sessionId } = useSession()
 
@@ -49,10 +56,13 @@ export function SupportSettings() {
         setSettings(data.settings || [])
         // Init local schedule state
         const initial: Record<string, DaySchedule[]> = {}
+        const inicialExcepciones: Record<string, ExcepcionDeAtencion[]> = {}
         for (const s of data.settings || []) {
           initial[s.configId] = s.humanSupportSchedule || []
+          inicialExcepciones[s.configId] = s.excepciones || []
         }
         setLocalSchedules(initial)
+        setLocalExcepciones(inicialExcepciones)
       } else {
         setError(data.error || "Error al cargar")
       }
@@ -128,6 +138,42 @@ export function SupportSettings() {
       alert("Error al guardar el horario")
     } finally {
       setSavingSchedule(null)
+    }
+  }
+
+  /**
+   * Guardar los días sin atención.
+   *
+   * Se manda la lista entera y el servidor responde la que quedó: la normaliza
+   * —fusiona los períodos que se pisan, da vuelta los rangos escritos al revés—
+   * y lo que se muestra después es eso, no lo que se mandó. Así la pantalla no
+   * puede quedar diciendo algo distinto de lo que el bot va a leer.
+   */
+  async function saveExcepciones(configId: string) {
+    setSavingExcepciones(configId)
+    try {
+      const res = await fetch(buildUrl("/api/support/settings"), {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+        body: JSON.stringify({
+          configId,
+          action: "excepciones",
+          excepciones: localExcepciones[configId] || [],
+        }),
+      })
+      const data = await res.json()
+      if (data.success) {
+        setLocalExcepciones((prev) => ({ ...prev, [configId]: data.excepciones || [] }))
+        setSavedExcepciones(configId)
+        setTimeout(() => setSavedExcepciones(null), 2000)
+      } else {
+        alert(data.error || "No se pudieron guardar los días")
+      }
+    } catch {
+      alert("Error al guardar los días")
+    } finally {
+      setSavingExcepciones(null)
     }
   }
 
@@ -234,6 +280,50 @@ export function SupportSettings() {
                   "Guardando..."
                 ) : (
                   "Guardar horario"
+                )}
+              </Button>
+            </div>
+          </div>
+
+          <Separator />
+
+          {/* ── Días sin atención ─────────────────────────────────────── */}
+          <div
+            className={`space-y-3 transition-opacity ${!s.humanSupport ? "opacity-50 pointer-events-none" : ""}`}
+          >
+            <div className="flex items-center gap-1.5">
+              <CalendarOff className="h-3.5 w-3.5 text-muted-foreground" />
+              <p className="text-sm font-medium">Feriados y días sin atención</p>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Días en que no hay nadie para atender, aunque la grilla de arriba diga que sí. Esos
+              días el asistente no ofrece hablar con una persona y le avisa al paciente.
+            </p>
+
+            <DiasSinAtencion
+              excepciones={localExcepciones[s.configId] || []}
+              timezone={s.timezone}
+              onChange={(excepciones) =>
+                setLocalExcepciones((prev) => ({ ...prev, [s.configId]: excepciones }))
+              }
+            />
+
+            <div className="flex justify-end">
+              <Button
+                size="sm"
+                className="h-8 px-4 text-xs gap-1.5"
+                disabled={savingExcepciones === s.configId}
+                onClick={() => saveExcepciones(s.configId)}
+              >
+                {savedExcepciones === s.configId ? (
+                  <>
+                    <Check className="h-3.5 w-3.5" />
+                    Guardado
+                  </>
+                ) : savingExcepciones === s.configId ? (
+                  "Guardando..."
+                ) : (
+                  "Guardar días"
                 )}
               </Button>
             </div>

@@ -30,10 +30,10 @@ import {
 } from "./human-support"
 import { getEffectiveFeatureFlags } from "./conversation-state/feature-flags"
 import {
-  getHumanSupportSchedule,
-  isWithinHumanSupportHours,
+  evaluarAtencionHumanaDeLaClinica,
   formatSupportHoursForPatient,
 } from "./human-support-schedule"
+import { periodoLegible } from "./human-support-excepciones"
 import { formatScheduleForSystemBlock } from "@/lib/utils/schedule-formatter" // Import added
 
 // Re-export functions for compatibility
@@ -1253,10 +1253,12 @@ async function executeToolCall(
         }
         await setPendingHumanSupportOffer(config.id, finalPhoneNumber, offerParams)
 
-        // Check if within support hours to potentially add an out-of-hours note
-        const schedule = await getHumanSupportSchedule(config.id)
+        // ¿Hay alguien ahora? Mira el horario Y los días cargados como sin
+        // atención: un feriado también es "no hay nadie".
         const timezone = config.timezone || "America/Argentina/Buenos_Aires"
-        const withinHours = isWithinHumanSupportHours(schedule, timezone)
+        const veredicto = await evaluarAtencionHumanaDeLaClinica(config.id, timezone)
+        const schedule = veredicto.horarios
+        const withinHours = veredicto.disponible
         const clinicName = config.displayName || "la clínica"
 
         let offerMessage =
@@ -1264,7 +1266,14 @@ async function executeToolCall(
           `1. Sí, quiero atención humana\n` +
           `2. No, gracias`
 
-        if (!withinHours && schedule.length > 0) {
+        // En un día sin atención la aclaración es otra: decirle el horario
+        // sería mandarlo a volver hoy a una hora en que tampoco hay nadie.
+        if (!veredicto.disponible && veredicto.motivo === "dia_sin_atencion") {
+          const hasta = periodoLegible(veredicto.excepcion)
+          const porque = veredicto.excepcion.motivo ? ` (${veredicto.excepcion.motivo})` : ""
+          offerMessage +=
+            `\n\n_No tenemos atención ${hasta}${porque}. Te derivamos igual y te respondemos al retomar._`
+        } else if (!withinHours && schedule.length > 0) {
           const hoursStr = formatSupportHoursForPatient(schedule)
           if (hoursStr) {
             offerMessage += `\n\n_El horario de atención es ${hoursStr}. Te derivaremos, pero recibirás respuesta dentro de ese horario._`
